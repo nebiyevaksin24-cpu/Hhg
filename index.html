@@ -1,0 +1,257 @@
+<!DOCTYPE html>
+<html lang="az">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Doktor AI - Yaddaşlı Səs Paneli</title>
+    <style>
+        body { background: #0f172a; color: white; display: flex; flex-direction: column; justify-content: center; align-items: center; height: 100vh; font-family: sans-serif; margin: 0; padding: 20px; box-sizing: border-box; }
+        #status { font-size: 22px; margin-bottom: 40px; color: #38bdf8; text-align: center; font-weight: bold; min-height: 30px; }
+        
+        .key-container { margin-bottom: 25px; text-align: center; width: 100%; max-width: 350px; }
+        input { width: 100%; padding: 14px; border-radius: 8px; border: 1px solid #334155; background: #1e293b; color: white; font-size: 14px; text-align: center; box-sizing: border-box; }
+        
+        .mic-btn { 
+            width: 100px; 
+            height: 100px; 
+            border-radius: 50%; 
+            background: #2563eb; 
+            border: none; 
+            cursor: pointer; 
+            display: flex; 
+            justify-content: center; 
+            align-items: center; 
+            box-shadow: 0 10px 20px rgba(37, 99, 235, 0.4); 
+            transition: all 0.3s ease; 
+        }
+        .mic-btn:active { transform: scale(0.95); }
+        
+        .mic-btn.recording { 
+            background: #ef4444; 
+            box-shadow: 0 0 25px #ef4444; 
+            animation: pulse 1.5s infinite; 
+        }
+        
+        @keyframes pulse {
+            0% { transform: scale(1); }
+            50% { transform: scale(1.05); }
+            100% { transform: scale(1); }
+        }
+
+        .mic-icon { width: 40px; height: 40px; fill: white; }
+        #debugLog { width: 100%; max-width: 450px; margin-top: 40px; padding: 15px; background: #1e293b; border-radius: 8px; border-left: 5px solid #38bdf8; font-family: monospace; font-size: 13px; color: #94a3b8; word-break: break-all; max-height: 150px; overflow-y: auto; }
+    </style>
+</head>
+<body>
+
+    <div class="key-container" id="keyBox">
+        <p style="margin-bottom: 10px; color: #94a3b8;">Yeni ChatGPT API Açarınızı daxil edin:</p>
+        <input type="text" id="apiKeyInput" placeholder="sk-proj-...">
+    </div>
+
+    <div id="status">Söhbətə başlamaq üçün mikrofon düyməsinə basın</div>
+    
+    <button class="mic-btn" id="micBtn">
+        <svg class="mic-icon" viewBox="0 0 24 24">
+            <path d="M12 14c1.66 0 3-1.34 3-3V5c0-1.66-1.34-3-3-3S9 3.34 9 5v6c0 1.66 1.34 3 3 3zm5.3-3c0 3-2.54 5.1-5.3 5.1S6.7 14 6.7 11H5c0 3.42 2.72 6.23 6 6.72V21h2v-3.28c3.28-.49 6-3.3 6-6.72h-1.7z"/>
+        </svg>
+    </button>
+    
+    <div id="debugLog">Sistem: Canlı yaddaş modulu aktivdir.</div>
+
+    <script>
+        const statusText = document.getElementById('status');
+        const micBtn = document.getElementById('micBtn');
+        const debugLog = document.getElementById('debugLog');
+        const apiKeyInput = document.getElementById('apiKeyInput');
+        const keyBox = document.getElementById('keyBox');
+
+        if (localStorage.getItem('saved_openai_key')) {
+            apiKeyInput.value = localStorage.getItem('saved_openai_key');
+        }
+
+        function logStatus(msg, type = "info") {
+            const colors = {
+                info: { border: "#38bdf8", text: "#94a3b8", prefix: "[Sistem]" },
+                success: { border: "#10b981", text: "#34d399", prefix: "[Uğurlu]" },
+                error: { border: "#ef4444", text: "#f87171", prefix: "[XƏTA]" }
+            };
+            const current = colors[type] || colors.info;
+            debugLog.innerText = `${current.prefix} ${msg}`;
+            debugLog.style.borderLeftColor = current.border;
+            debugLog.style.color = current.text;
+        }
+
+        // --- OPTİMİZASİYA EDİLMİŞ YADDAŞ MASSİVİ ---
+        let chatHistory = [
+            { role: "system", content: "Sən arıqlama mütəxəssisi Doktor AI-san. Səmimi və motivasiyaedici ol. Çox sürətli cavab verməlisən. Maksimum 1 və ya 2 qısa cümlə (ən çoxu 20 söz) istifadə et." }
+        ];
+
+        const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+        if (!SpeechRecognition) {
+            logStatus("Brauzer səs tanıma xüsusiyyətini dəstəkləmir! Mobil Chrome istifadə edin.", "error");
+        }
+
+        let recognition = null;
+        if (SpeechRecognition) {
+            recognition = new SpeechRecognition();
+            recognition.lang = 'az-AZ'; 
+            recognition.continuous = true; 
+            recognition.interimResults = false;
+        }
+
+        let isRecording = false;
+        let finalTranscript = "";
+
+        function resetMicButton() {
+            isRecording = false;
+            micBtn.classList.remove('recording');
+        }
+
+        micBtn.onclick = () => {
+            if (!recognition) return;
+            const currentKey = apiKeyInput.value.trim();
+            if (!currentKey) {
+                logStatus("Zəhmət olmasa, OpenAI API açarını daxil edin!", "error");
+                return;
+            }
+
+            localStorage.setItem('saved_openai_key', currentKey);
+            keyBox.style.display = 'none';
+
+            if (!isRecording) {
+                try {
+                    isRecording = true;
+                    finalTranscript = "";
+                    micBtn.classList.add('recording');
+                    statusText.innerText = "Dinləyirəm... (Bitirəndə toxunun)";
+                    logStatus("Mikrofon aktivdir...", "info");
+                    recognition.start();
+                } catch (err) {
+                    resetMicButton();
+                    logStatus("Mikrofon xətası: " + err.message, "error");
+                }
+            } else {
+                statusText.innerText = "Dərhal emal olunur...";
+                recognition.stop(); 
+            }
+        };
+
+        if (recognition) {
+            recognition.onresult = (event) => {
+                for (let i = event.resultIndex; i < event.results.length; ++i) {
+                    if (event.results[i].isFinal) {
+                        finalTranscript += event.results[i][0].transcript + " ";
+                    }
+                }
+            };
+
+            recognition.onend = () => {
+                resetMicButton();
+                if (!finalTranscript.trim()) {
+                    statusText.innerText = "Səs eşidilmədi.";
+                    return;
+                }
+                sendToOpenAI(finalTranscript.trim());
+            };
+
+            recognition.onerror = (e) => {
+                resetMicButton();
+                logStatus(`Səs tanıma xətası: ${e.error}`, "error");
+            };
+        }
+
+        async function sendToOpenAI(text) {
+            statusText.innerText = "Doktor AI düşünür...";
+            logStatus("Sorğu tarixçə ilə birlikdə hazırlanır...", "info");
+
+            chatHistory.push({ role: "user", content: text });
+
+            if (chatHistory.length > 13) {
+                chatHistory.splice(1, chatHistory.length - 13); 
+            }
+
+            const apiKey = localStorage.getItem('saved_openai_key');
+
+            try {
+                const response = await fetch("https://api.openai.com/v1/chat/completions", {
+                    method: "POST",
+                    headers: {
+                        "Content-Type": "application/json",
+                        "Authorization": `Bearer ${apiKey}`
+                    },
+                    body: JSON.stringify({
+                        model: "gpt-4o-mini", 
+                        messages: chatHistory,
+                        temperature: 0.7,
+                        max_tokens: 60 // SÜRƏT ÜÇÜN ƏLAVƏ EDİLDİ
+                    })
+                });
+
+                if (!response.ok) {
+                    chatHistory.pop();
+                    if (response.status === 401) {
+                        keyBox.style.display = 'block';
+                        throw new Error("API Açarınız səhvdir və ya silinib!");
+                    } else if (response.status === 429) {
+                        throw new Error("Hesabda balans (pul) bitib!");
+                    } else {
+                        throw new Error(`HTTP Xətası: ${response.status}`);
+                    }
+                }
+
+                const data = await response.json();
+                const aiReply = data.choices[0].message.content;
+
+                chatHistory.push({ role: "assistant", content: aiReply });
+
+                logStatus("Cavab yaddaşa yazıldı, səsləndirilir...", "success");
+                speakText(aiReply);
+
+            } catch (error) {
+                logStatus(error.message, "error");
+                statusText.innerText = "Xəta baş verdi.";
+            }
+        }
+
+        async function speakText(text) {
+            statusText.innerText = "Doktor AI danışır...";
+            const apiKey = localStorage.getItem('saved_openai_key');
+
+            try {
+                const response = await fetch("https://api.openai.com/v1/audio/speech", {
+                    method: "POST",
+                    headers: {
+                        "Authorization": `Bearer ${apiKey}`,
+                        "Content-Type": "application/json"
+                    },
+                    body: JSON.stringify({
+                        model: "tts-1",
+                        input: text,
+                        voice: "nova", // Qadın səsi tənzimləndi
+                        speed: 1.1 // SÜRƏT ÜÇÜN ƏLAVƏ EDİLDİ (10% daha sürətli)
+                    })
+                });
+
+                if (!response.ok) {
+                    throw new Error(`Səs API xətası: ${response.status}`);
+                }
+
+                const blob = await response.blob();
+                const audioUrl = URL.createObjectURL(blob);
+                const audio = new Audio(audioUrl);
+
+                audio.onended = () => {
+                    statusText.innerText = "Növbəti söhbət üçün düyməyə basın.";
+                };
+
+                await audio.play();
+
+            } catch (error) {
+                logStatus("Səs yaradıla bilmədi: " + error.message, "error");
+                statusText.innerText = "Səs oxunmasında problem oldu.";
+            }
+        }
+    </script>
+</body>
+</html>
